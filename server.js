@@ -1,29 +1,42 @@
 const express = require('express');
 const cors = require('cors');
+const fs = require('fs');
 const path = require('path');
-const { createClient } = require('@supabase/supabase-js');
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
-const SUPABASE_URL = process.env.SUPABASE_URL;
-const SUPABASE_KEY = process.env.SUPABASE_KEY;
+const DB_FILE = path.join(__dirname, 'trades.json');
 
-if (!SUPABASE_URL || !SUPABASE_KEY) {
-  console.warn('Warning: SUPABASE_URL or SUPABASE_KEY is not set.');
+// Faayilii trades.json yoo hin jiraanne uumi
+if (!fs.existsSync(DB_FILE)) {
+  fs.writeFileSync(DB_FILE, JSON.stringify([], null, 2));
 }
 
-const supabase = createClient(SUPABASE_URL || '', SUPABASE_KEY || '');
+function readTrades() {
+  try {
+    const raw = fs.readFileSync(DB_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    console.error('Error reading trades.json:', err);
+    return [];
+  }
+}
+
+function writeTrades(trades) {
+  fs.writeFileSync(DB_FILE, JSON.stringify(trades, null, 2));
+}
 
 // Health check
 app.get('/health', (req, res) => {
-  res.status(200).json({ ok: true, service: 'tv-winrate-tracker' });
+  res.status(200).json({ ok: true, storage: 'trades.json' });
 });
 
 // TradingView Webhook Endpoint
-app.post('/webhook', async (req, res) => {
+app.post('/webhook', (req, res) => {
   try {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
     const { symbol, side, result, rr, session } = body || {};
@@ -41,7 +54,10 @@ app.post('/webhook', async (req, res) => {
     const parsedRR = rr !== undefined && rr !== null && rr !== '' ? Number(rr) : defaultRR;
     const cleanRR = Number.isFinite(parsedRR) ? parsedRR : defaultRR;
 
-    const row = {
+    const trades = readTrades();
+    const newTrade = {
+      id: Date.now(),
+      created_at: new Date().toISOString(),
       symbol: String(symbol).trim().toUpperCase(),
       side: side ? String(side).trim().toUpperCase() : 'N/A',
       result: cleanResult,
@@ -49,37 +65,20 @@ app.post('/webhook', async (req, res) => {
       session: session ? String(session).trim() : 'N/A'
     };
 
-    const { data, error } = await supabase
-      .from('trades')
-      .insert([row])
-      .select()
-      .single();
+    trades.unshift(newTrade);
+    writeTrades(trades);
 
-    if (error) {
-      console.error('Supabase insert error:', error);
-      return res.status(500).json({ error: error.message });
-    }
-
-    return res.status(200).json({ status: 'saved', trade: data });
+    return res.status(200).json({ status: 'saved', trade: newTrade });
   } catch (err) {
-    console.error('Webhook processing error:', err);
+    console.error('Webhook error:', err);
     return res.status(500).json({ error: 'Invalid payload or server error' });
   }
 });
 
 // Dashboard Stats Endpoint
-app.get('/api/stats', async (req, res) => {
+app.get('/api/stats', (req, res) => {
   try {
-    const { data: trades, error } = await supabase
-      .from('trades')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      return res.status(500).json({ error: error.message });
-    }
-
-    const list = trades || [];
+    const list = readTrades();
     const total = list.length;
     const wins = list.filter(t => t.result === 'WIN').length;
     const losses = list.filter(t => t.result === 'LOSS').length;
@@ -102,7 +101,18 @@ app.get('/api/stats', async (req, res) => {
   }
 });
 
+// Reset Trades Endpoint
+app.delete('/api/reset', (req, res) => {
+  try {
+    writeTrades([]);
+    return res.json({ status: 'cleared' });
+  } catch (err) {
+    console.error('Reset error:', err);
+    return res.status(500).json({ error: 'Failed to reset trades' });
+  }
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-  console.log(`TV WinRate Tracker running on port ${PORT}`);
+  console.log(`TV WinRate Tracker (trades.json) running on port ${PORT}`);
 });
